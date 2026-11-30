@@ -1,5 +1,34 @@
 # Stick Duel — Y8 submission
 
+## Version 1.0.1 (build 002)
+
+**Patch notes** (ready to paste)
+```
+Rewarded ad buttons clearly marked; ads at most every 180 seconds.
+```
+
+Answer to the Y8 review of build 001 (1.0.0): *"Please indicate that the bonus buttons are only available by watching
+rewarded ads."*
+
+- Every button that plays a rewarded ad now carries an ad badge (**▶ AD**) and says so in the player's language, under
+  the reward: **Double coins** (Victory), **Revive & keep fighting** (boss defeat) and **Try <weapon> for this duel**
+  (level intro). These are the game's only rewarded offers.
+
+  | | English | French |
+  |---|---|---|
+  | Badge | ▶ AD | ▶ AD |
+  | Second line | Watch ad | Regarder une pub |
+  | No ad available (button disabled) | Ad unavailable | Pub indisponible |
+
+  When no ad can be played (ad blocker / SDK not loaded) the button is shown disabled with "Ad unavailable". After a
+  try that did not complete (no fill, ad closed early) it says "Ad unavailable", disabled, for 2.5 s, then can be tried
+  again. The reward is given only after the rewarded ad completed (`adViewed`).
+- Interstitials at most once every 180 s: the game keeps the time of the last ad that interrupted play (interstitial
+  or rewarded) and skips any interstitial (first Play, Next / Retry / Map / Menu / Rematch) when less than 180 s have
+  passed since it, and during the first 180 s after the game starts. So there is never an interstitial after every
+  level. Rewarded ads are never blocked (the player asked for them) but reset the 180 s.
+- Nothing else changed: same gameplay, levels, saves and SDK setup; the other portals' builds are unaffected.
+
 - **App ID:** `6af4b1f4ca1c6869a74e0a2f` · **Game ID:** `292551` (already in the build)
 - **Hosting:** direct upload of the zip. Stick Duel is a single-player game (plus 2 players on one device), so per
   docs.y8.com/studio/iframe-game-hosting it is uploaded to Y8, not iframe-hosted.
@@ -8,16 +37,16 @@
 
 | Y8 tab → slot | File (in this folder) | Spec (checked by `scripts/y8/check.mjs`) |
 |---|---|---|
-| **Builds** → upload build | `stick-duel-y8-v1.zip` | `index.html` at the zip root (a single file, everything inlined), relative paths only, ~190 KB |
+| **Builds** → upload build | `stick-duel-y8-v1.0.1.zip` (the game zip) | `index.html` at the zip root (a single file, everything inlined), relative paths only, ~190 KB |
+| **Media** (all of the below in one zip) | `stick-duel-y8-media-v1.0.1.zip` (the media zip) | the 8 screenshots + the 30 s gameplay video, flat |
 | **Media** → Standard Screenshot (4:3) | `media/screenshot-760x570-1.jpg` … `media/screenshot-760x570-4.jpg` | 760x570 JPG, < 2 MB |
 | **Media** → Widescreen Screenshot (16:9) | `media/screenshot-1280x720-1.jpg` … `media/screenshot-1280x720-4.jpg` | 1280x720 JPG, < 5 MB |
 | **Media** → Landscape Promo | `media/promo-landscape-1920x1080.jpg` | 1920x1080 JPG, < 5 MB |
 | **Media** → Portrait Promo | `media/promo-portrait-1080x1920.jpg` | 1080x1920 JPG, < 5 MB |
 | **Media** → Game Card Promo | `media/promo-card-760x570.jpg` | 760x570 JPG, < 2 MB |
-| **Media** → Gameplay video (16:9) | `media/gameplay-1280x720.mp4` | H.264 MP4 1280x720, 26 s, < 50 MB |
-| **Media** → Gameplay video 4:3 (optional) | `media/gameplay-960x720.mp4` | H.264 MP4 960x720, the same take, < 50 MB |
+| **Media** → Gameplay video (16:9) | `media/gameplay-1280x720.mp4` | H.264 MP4 1280x720, 30 s, no sound, < 50 MB |
 
-Screenshots (the same four moments at both sizes, all real gameplay, no menus or title screen):
+Screenshots (the same four moments at both sizes, all active gameplay: no menus, title or result screens):
 1. Castle Ramparts boss (Sir Ironclad): dragging back to aim, the dotted aim line and the power arc
 2. Windy Peaks: an arrow in flight across the valley
 3. Sunscorch Desert boss (The Sand King): the headshot knockout in the slow-motion kill cam
@@ -26,9 +55,11 @@ Screenshots (the same four moments at both sizes, all real gameplay, no menus or
 Promos: the game's cover scene (castle boss, the hero's arrow about to land; the same scene as `submission/covers/`)
 with the game logo, rendered at 1920x1080, 1080x1920 and 760x570.
 
-Video: one continuous, unedited take of real play with no intro, menus or sound, at the real game speed: the
-Frostbite Lake boss fight against Frostfang the Yeti King. The player's first arrow is a headshot at 3 s, the Yeti King's snowball flies back at 7–8 s, and the second headshot knocks him out in the slow-motion kill cam at 12–13 s (all inside Y8's 20 s preview), followed by the 3-star Victory screen. The 960x720 file is the same take for the 4:3 slot: the 16:9 picture scaled to
-960x540 over a blurred fill of itself (a 4:3 crop would cut off the fighters and the HUD).
+Video: one continuous take of real play, 30 s, recorded by Playwright itself (`recordVideo`, 1280x720) at the real
+game speed in the ad-free web build: the Castle Ramparts boss duel against Sir Ironclad, from the Fight click on. The
+player drags back and releases (the game's own aim helper), the knight answers with cannonballs, arrows and bonus
+crates fly. No cuts, no menus, no result screen, no ads, no sound; the recording is only re-encoded to H.264 MP4
+(the frames before the duel, page load and title, are left out; the 30 s are one uninterrupted stretch).
 
 ## Basic info (ready to paste)
 
@@ -81,24 +112,27 @@ size works).
   before init.
 - Interstitials: `showAd({ type: 'start' })` on the player's first Play / 2 Players / Endless click, and
   `showAd({ type: 'next' })` on Next / Retry / Map / Menu / Rematch of a result screen. Never automatic, never during
-  a duel, and no cap of the game's own (the SDK paces them). A break that shows no ad continues at once.
+  a duel, and at most one every 180 s (`src/platform/adpacer.ts`): none in the first 180 s after the game starts, and
+  none until 180 s after the last ad (any type) started. A skipped break, or one that shows no ad, continues at once.
 - The game pauses and mutes in `beforeAd`, and resumes and restores the player's sound / music settings in `afterAd`.
   `adBreakDone` settles each request; `.catch()` and a timeout also settle it, exactly once, so the game never gets
   stuck.
-- Rewarded (`type: 'reward'`): only from the optional buttons that name the reward first ("▶ Try <a locked weapon> for this
-  duel", "▶ Double coins", "▶ Revive & keep fighting"). `beforeReward` calls `showAdFn()`, the reward is granted only
-  in `adViewed`; `adDismissed` or no ad means no reward and the button says "No ad available right now, try later",
-  and the game goes on. Nothing essential is behind an ad.
+- Rewarded (`type: 'reward'`): only from the optional buttons marked "▶ AD" + "Watch ad" ("Try <a locked weapon> for
+  this duel", "Double coins", "Revive & keep fighting"). `beforeReward` calls `showAdFn()`, the reward is granted only
+  in `adViewed`; `adDismissed` or no ad means no reward and the button says "Ad unavailable" (disabled), and the game
+  goes on. Nothing essential is behind an ad.
 - The game also pauses and mutes when the tab is hidden (`visibilitychange`) or the window loses focus (`blur`),
   and resumes when the player comes back.
 - No other ad network, no external links, no "More games". Saves stay in localStorage (`stick-duel.save.v1`). With an
-  ad blocker the game is fully playable and the rewarded buttons are hidden.
+  ad blocker the game is fully playable and the rewarded buttons are shown disabled with "Ad unavailable".
 
 ## Rebuild
 
 ```sh
 npm ci
-npm run submission:y8        # vite --mode y8 → dist-y8/ → stick-duel-y8-v1.zip + checks (zip and media)
-npm run test:e2e:y8          # Playwright smoke test of dist-y8 with a stubbed Y8 SDK
-npm run build && npm run media:y8   # screenshots, promos and the gameplay take (needs ImageMagick + ffmpeg)
+npm run submission:y8        # vite --mode y8 → dist-y8/ → stick-duel-y8-v<version>.zip (the game zip) + checks
+npm run test:e2e:y8          # Playwright test of dist-y8 with a stubbed Y8 SDK (180 s window, ad labels en + fr, …)
+npm run build && npm run media:y8   # screenshots, promos and the recordVideo take (needs ImageMagick + ffmpeg)
+npm run media-zip:y8         # stick-duel-y8-media-v<version>.zip (screenshots + video) + checks
+npm run check:y8             # game zip + media folder checks
 ```

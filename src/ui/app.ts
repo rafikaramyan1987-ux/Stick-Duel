@@ -39,6 +39,7 @@ import { drawFighter } from '../render/fighter';
 import { weaponIcon } from '../render/items';
 import { SceneRenderer, type View } from '../render/scene';
 import { clear, h } from './dom';
+import { y8AdButton } from './y8ads';
 
 interface Session {
   mode: Mode;
@@ -544,8 +545,8 @@ export class App {
     // offer to try one locked weapon with a rewarded ad
     const locked = PLAYER_WEAPONS.find((id) => !this.save.weapons.includes(id) && id !== s.tryWeapon);
     let tryBtn: HTMLElement | null = null;
-    if (s.mode === 'adventure' && locked && !s.tryWeapon && this.platform.adsUnavailable() === null) {
-      tryBtn = this.adButton(`▶ ${t('intro.try', { w: t(`weapon.${locked}` as Key) })}`, () => {
+    if (s.mode === 'adventure' && locked && !s.tryWeapon && this.offerRewarded()) {
+      tryBtn = this.adButton(t('intro.try', { w: t(`weapon.${locked}` as Key) }), () => {
         s.tryWeapon = locked;
         this.prepareDuel();
         this.showIntro();
@@ -1117,10 +1118,31 @@ export class App {
   }
 
   /**
+   * Whether the rewarded offers (try a weapon, double coins, revive) are shown. Y8: always, disabled with
+   * "Ad unavailable" when no ad can be played (Y8 rule); other builds: only when ads can be played.
+   */
+  private offerRewarded(): boolean {
+    if (import.meta.env.VITE_PLATFORM === 'y8') return true;
+    return this.platform.adsUnavailable() === null;
+  }
+
+  /**
    * A rewarded-ad button: disabled while the ad is requested; if no ad comes, it says so
    * for 2.5 s, then gets its label back and can be tried again. The game never waits on it.
+   * The reward (onReward) is only given once the rewarded ad has completed.
    */
   private adButton(label: string, onReward: () => void, cls: string, attrs: Record<string, string>): HTMLButtonElement {
+    if (import.meta.env.VITE_PLATFORM === 'y8') {
+      return y8AdButton({
+        label,
+        onReward,
+        unavailable: this.platform.adsUnavailable() !== null,
+        rewarded: () => this.rewarded(),
+        failMs: AD_FAIL_MS,
+        button: (onclick) => this.btn('', onclick, `${cls} y8ad`, attrs),
+      });
+    }
+    label = `▶ ${label}`;
     const b = this.btn(label, () => {
       if (b.disabled) return;
       b.disabled = true;
@@ -1148,9 +1170,9 @@ export class App {
   /**
    * Natural break (a result screen's buttons, so never during play and never before a level / round is over): a
    * midgame ad before continuing. Playgama: at every break, with no throttle of the game's own (Bridge's
-   * minimumDelayBetweenInterstitial paces them, as Playgama's docs require); Y8: likewise, the Y8 SDK paces its
-   * 'next' breaks (docs.y8.com ad placement: call at every allowed break and let the SDK skip); other builds:
-   * MidgameThrottle.
+   * minimumDelayBetweenInterstitial paces them, as Playgama's docs require); Y8: at every break too, and the Y8
+   * adapter's AdPacer skips it unless 180 s have passed since game start / the last ad (src/platform/adpacer.ts);
+   * other builds: MidgameThrottle.
    */
   private async breakThen(next: () => void): Promise<void> {
     if (this.adBreak) return; // a second click while the ad is requested
@@ -1230,8 +1252,8 @@ export class App {
       );
     }
     const extras = h('div.extras', {});
-    if (won && coins > 0 && this.platform.adsUnavailable() === null) {
-      const dbl = this.adButton(`▶ ${t('result.double')}`, () => {
+    if (won && coins > 0 && this.offerRewarded()) {
+      const dbl = this.adButton(t('result.double'), () => {
         if (doubled) return;
         doubled = true;
         this.save.coins += coins;
@@ -1244,8 +1266,8 @@ export class App {
       }, 'ad', { id: 'double' });
       extras.append(dbl);
     }
-    if (!won && L.boss && !s.revived && this.platform.adsUnavailable() === null) {
-      extras.append(this.adButton(`▶ ${t('result.revive')}`, () => {
+    if (!won && L.boss && !s.revived && this.offerRewarded()) {
+      extras.append(this.adButton(t('result.revive'), () => {
         s.revived = true;
         this.show();
         this.resultShown = false;

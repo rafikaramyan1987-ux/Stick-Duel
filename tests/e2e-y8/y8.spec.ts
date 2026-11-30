@@ -69,6 +69,8 @@ async function boot(page: Page, sdk: 'stub' | 'blocked' = 'stub') {
     if (!u.startsWith('http://localhost') && !u.startsWith('data:') && !u.startsWith('blob:')) external.push(u);
   });
   await page.route(Y8_SDK, (r) => (sdk === 'stub' ? r.fulfill({ contentType: 'application/javascript', body: STUB }) : r.abort()));
+  // Playwright's clock (flowing in real time) so a test can jump over the 180 s ad window with fastForward()
+  await page.clock.install();
   await page.goto('/');
   await expect(page.locator('#play')).toBeVisible();
   return { errors, external, sdkRequests: () => sdkRequests };
@@ -109,46 +111,84 @@ test('y8.min.js from the CDN (async, once), initialized with the App ID + Game I
   expect(b.errors).toEqual([]);
 });
 
-test("'start' on Play (paused + muted during it), a level plays with no ad, 'next' on every result button", async ({ page }) => {
+/** the game's 180 s window between interstitials (src/platform/adpacer.ts) */
+const PASS_WINDOW = '03:01';
+
+test("first 180 s: no 'start' on Play and no 'next' after a level; after 180 s one 'next' (paused + muted), then none for 180 s", async ({ page }) => {
   const b = await boot(page);
   await expect.poll(() => calls(page)).toHaveLength(1);
   await page.locator('#play').click();
   await expect(page.locator('.node[data-level="1"]')).toBeVisible();
-  expect((await calls(page)).slice(1)).toEqual(['start']);
-  expect(await page.evaluate(() => window.__y8!.pausedDuringAd)).toEqual([true]);
-  expect(await page.evaluate(`${app}.adPlaying`)).toBe(false);
-
   await playLevel(page);
-  expect((await calls(page)).slice(1)).toEqual(['start']); // nothing during the duel
-  // Retry, then Next: each a 'next' break, no cap of the game's own
+  // Retry inside the first 180 s: no interstitial
   await page.locator('#retry').click();
   await expect(page.locator('#fight')).toBeVisible();
+  expect((await calls(page)).slice(1)).toEqual([]);
   await page.locator('#fight').click();
   await page.waitForFunction(`${app}.duel?.humanAiming`);
   await page.evaluate(`(() => { const a = ${app}; a.duel.fighters[1].hp = 1; a.autoFire(false); })()`);
   await expect(page.locator('.card.result.won')).toBeVisible({ timeout: 30_000 });
+  // 180 s after game start: Next shows one 'next' break, the game paused during it
+  await page.clock.fastForward(PASS_WINDOW);
   await page.locator('#next').click();
   await expect(page.locator('#fight')).toBeVisible();
-  expect((await calls(page)).slice(1)).toEqual(['start', 'next', 'next']);
-  expect(await page.evaluate(() => window.__y8!.pausedDuringAd)).toEqual([true, true, true]);
+  expect((await calls(page)).slice(1)).toEqual(['next']);
+  expect(await page.evaluate(() => window.__y8!.pausedDuringAd)).toEqual([true]);
+  expect(await page.evaluate(`${app}.adPlaying`)).toBe(false);
+  // the next level ends right after: no ad (less than 180 s since the last one)
+  await page.locator('#fight').click();
+  await page.waitForFunction(`${app}.duel?.humanAiming`);
+  expect((await calls(page)).slice(1)).toEqual(['next']); // nothing during the duel
+  await page.evaluate(`(() => { const a = ${app}; a.duel.fighters[1].hp = 1; a.autoFire(false); })()`);
+  await expect(page.locator('.card.result.won')).toBeVisible({ timeout: 30_000 });
+  await page.locator('#to-map').click();
+  await expect(page.locator('.node[data-level="1"]')).toBeVisible();
+  expect((await calls(page)).slice(1)).toEqual(['next']);
   expect((await calls(page)).some((c) => c.startsWith('BEFORE-INIT'))).toBe(false);
   expect(await page.evaluate(() => localStorage.getItem('stick-duel.save.v1'))).toContain('"1-1"');
   expect(b.errors).toEqual([]);
 });
 
-test('rewarded: explained button; no ad → "No ad available", dismissed → no reward, viewed → reward', async ({ page }) => {
+test("'start' on the first Play only once 180 s have passed since game start (paused + muted during it)", async ({ page }) => {
+  const b = await boot(page);
+  await expect.poll(() => calls(page)).toHaveLength(1);
+  await page.clock.fastForward(PASS_WINDOW);
+  await page.locator('#play').click();
+  await expect(page.locator('.node[data-level="1"]')).toBeVisible();
+  expect((await calls(page)).slice(1)).toEqual(['start']);
+  expect(await page.evaluate(() => window.__y8!.pausedDuringAd)).toEqual([true]);
+  expect(await page.evaluate(`${app}.adPlaying`)).toBe(false);
+  expect(b.errors).toEqual([]);
+});
+
+/** the rewarded button fits the screen (phone width included) */
+async function fits(page: Page, sel: string) {
+  const box = (await page.locator(sel).boundingBox())!;
+  const vp = page.viewportSize()!;
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(vp.width);
+  expect(box.height).toBeLessThan(80);
+}
+
+test('rewarded: "▶ AD" badge + reward + "Watch ad"; no ad → disabled "Ad unavailable"; dismissed → no reward; viewed → reward', async ({ page }) => {
   const b = await boot(page);
   await page.locator('#play').click();
   await page.locator('.node[data-level="1"]').click();
   const btn = page.locator('#try-weapon');
+  await expect(btn.locator('.adbadge')).toHaveText('▶ AD');
   await expect(btn).toContainText('Try');
+  await expect(btn.locator('.adwatch')).toHaveText('Watch ad');
+  await expect(btn).toBeEnabled();
+  await fits(page, '#try-weapon');
   await page.evaluate(() => (window.__y8!.mode = 'noAd'));
   await btn.click();
-  await expect(btn).toHaveText('No ad available right now, try later');
+  await expect(btn).toHaveText('▶ ADAd unavailable');
+  await expect(btn).toBeDisabled();
   await expect(btn).toBeEnabled({ timeout: 5_000 });
+  await expect(btn.locator('.adwatch')).toHaveText('Watch ad');
   await page.evaluate(() => (window.__y8!.mode = 'dismissed'));
   await btn.click();
-  await expect(btn).toHaveText('No ad available right now, try later');
+  await expect(btn).toContainText('Ad unavailable');
   await expect(btn).toBeEnabled({ timeout: 5_000 });
   await expect(page.locator('.weaponpick .wbtn')).toHaveCount(1);
   await page.evaluate(() => (window.__y8!.mode = 'viewed'));
@@ -157,6 +197,78 @@ test('rewarded: explained button; no ad → "No ad available", dismissed → no 
   await expect(page.locator('.weaponpick .wbtn')).toHaveCount(2);
   expect((await calls(page)).filter((c) => c === 'reward')).toHaveLength(3);
   expect(await page.evaluate(`${app}.adPlaying`)).toBe(false);
+
+  // Victory: "▶ AD  Double coins / Watch ad"; coins double only after the ad
+  await page.locator('#fight').click();
+  await page.waitForFunction(`${app}.duel?.humanAiming`);
+  await page.evaluate(`(() => { const a = ${app}; a.duel.fighters[1].hp = 1; a.autoFire(false); })()`);
+  await expect(page.locator('.card.result.won')).toBeVisible({ timeout: 30_000 });
+  const dbl = page.locator('#double');
+  await expect(dbl.locator('.adbadge')).toHaveText('▶ AD');
+  await expect(dbl.locator('.adlabel')).toHaveText('Double coins');
+  await expect(dbl.locator('.adwatch')).toHaveText('Watch ad');
+  await expect(dbl).toHaveAttribute('aria-label', 'Double coins (Watch ad)');
+  await fits(page, '#double');
+  const coins = () => page.evaluate(`${app}.save.coins`);
+  const before = await coins();
+  await page.evaluate(() => (window.__y8!.mode = 'dismissed'));
+  await dbl.click();
+  await expect(dbl).toContainText('Ad unavailable');
+  expect(await coins()).toBe(before);
+  await expect(dbl).toBeEnabled({ timeout: 5_000 });
+  await page.evaluate(() => (window.__y8!.mode = 'viewed'));
+  await dbl.click();
+  await expect(page.locator('#double')).toHaveCount(0);
+  expect(await coins()).toBeGreaterThan(before as number);
+  expect(b.errors).toEqual([]);
+});
+
+test('rewarded in French: "▶ AD" + "Regarder une pub", "Pub indisponible" when no ad', async ({ browser }, testInfo) => {
+  const ctx = await browser.newContext({ ...testInfo.project.use, locale: 'fr-FR' });
+  const page = await ctx.newPage();
+  const b = await boot(page);
+  await page.locator('#play').click();
+  await page.locator('.node[data-level="1"]').click();
+  const btn = page.locator('#try-weapon');
+  await expect(btn.locator('.adbadge')).toHaveText('▶ AD');
+  await expect(btn.locator('.adlabel')).toContainText('Essayer');
+  await expect(btn.locator('.adwatch')).toHaveText('Regarder une pub');
+  await fits(page, '#try-weapon');
+  await page.evaluate(() => (window.__y8!.mode = 'noAd'));
+  await btn.click();
+  await expect(btn).toContainText('Pub indisponible');
+  await expect(btn).toBeDisabled();
+  await page.locator('#fight').click();
+  await page.waitForFunction(`${app}.duel?.humanAiming`);
+  await page.evaluate(`(() => { const a = ${app}; a.duel.fighters[1].hp = 1; a.autoFire(false); })()`);
+  await expect(page.locator('.card.result.won')).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator('#double .adlabel')).toHaveText('Doubler les pièces');
+  await expect(page.locator('#double .adwatch')).toHaveText('Regarder une pub');
+  await fits(page, '#double');
+  expect(b.errors).toEqual([]);
+  await ctx.close();
+});
+
+test('revive after a boss defeat: labelled the same way; the fight goes on only after the ad', async ({ page }) => {
+  const b = await boot(page);
+  await page.locator('#play').click();
+  await expect(page.locator('.node[data-level="1"]')).toBeVisible();
+  await page.evaluate(`${app}.intro(1, 10)`);
+  await page.locator('#fight').click();
+  await page.waitForFunction(`${app}.duel?.humanAiming`);
+  await page.evaluate(`${app}.speed = 3`);
+  await page.evaluate(`(() => { const a = ${app}; a.duel.fighters[0].hp = 1; a.duel.fighters[1].hp = 999; })()`);
+  // let the boss shoot back until the player is out
+  await page.evaluate(`(() => { const a = ${app}; const tick = () => { const d = a.duel; if (!d || d.phase === 'over') return; if (d.humanAiming) { a.demoShot(false); } setTimeout(tick, 400); }; tick(); })()`);
+  await expect(page.locator('.card.result.lost')).toBeVisible({ timeout: 60_000 });
+  const rv = page.locator('#revive');
+  await expect(rv.locator('.adbadge')).toHaveText('▶ AD');
+  await expect(rv.locator('.adwatch')).toHaveText('Watch ad');
+  await fits(page, '#revive');
+  await page.evaluate(() => (window.__y8!.mode = 'viewed'));
+  await rv.click();
+  await expect(page.locator('.card.result')).toHaveCount(0);
+  await expect(page.locator('.hud')).toBeVisible();
   expect(b.errors).toEqual([]);
 });
 
@@ -184,13 +296,18 @@ test('pauses + mutes on window blur / hidden page, resumes on return', async ({ 
   expect(b.errors).toEqual([]);
 });
 
-test('SDK blocked (ad blocker): fully playable, no rewarded buttons, no ad call', async ({ page }) => {
+test('SDK blocked (ad blocker): fully playable, rewarded buttons disabled with "Ad unavailable", no ad call', async ({ page }) => {
   const b = await boot(page, 'blocked');
+  await page.clock.fastForward(PASS_WINDOW);
   await page.locator('#play').click();
   await expect(page.locator('.node[data-level="1"]')).toBeVisible();
-  await expect(page.locator('.btn.ad')).toHaveCount(0);
+  await page.locator('.node[data-level="1"]').click();
+  await expect(page.locator('#try-weapon')).toBeDisabled();
+  await expect(page.locator('#try-weapon')).toHaveText('▶ ADAd unavailable');
+  await page.locator('.introscreen .btn.round').click();
   await playLevel(page);
-  await expect(page.locator('.btn.ad')).toHaveCount(0);
+  await expect(page.locator('#double')).toBeDisabled();
+  await expect(page.locator('#double')).toContainText('Ad unavailable');
   await page.locator('#next').click();
   await expect(page.locator('#fight')).toBeVisible();
   expect(await calls(page)).toEqual([]);

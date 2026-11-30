@@ -203,7 +203,8 @@ jobs:
 
   y8:
     # Y8: y8.min.js from Y8's CDN (async, never bundled), initialized as the portal snippet; 'start' / 'next'
-    # interstitials on clicks, rewarded only after adViewed, pause + mute on ads / hidden page / blur
+    # interstitials on clicks, at most one every 180 s (none in the first 180 s); rewarded buttons marked "▶ AD" +
+    # "Watch ad" (disabled "Ad unavailable" without an ad), reward only after adViewed; pause + mute on ads / hidden / blur
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -215,19 +216,21 @@ jobs:
       - run: npm ci
       - name: Install ImageMagick + ffmpeg (media checks)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends imagemagick ffmpeg
-      - name: Unit tests of the Y8 adapter
+      - name: Unit tests of the Y8 adapter and its 180 s ad scheduler
         run: npx vitest run tests/unit/y8.test.ts
       - name: Build Y8 (dist-y8/)
         run: npm run build:y8
       - name: Build self-check (single file, Y8 CDN SDK the only external URL, no other portal)
         run: node scripts/check-build.mjs y8
-      - name: Zip checks (index.html at the root, relative paths, CDN SDK async in <head>, IDs, snippet + ad callbacks, no other portal / ad network)
+      - name: Zip checks (index.html at the root, relative paths, CDN SDK async in <head>, IDs, snippet + ad callbacks, ad labels, 180 s pacer, no other portal / ad network)
         run: node scripts/y8/zip.mjs ci-y8/stick-duel-y8.zip
-      - name: Committed zip (submission-y8/stick-duel-y8-v1.zip) and media (exact sizes, H.264 MP4 20–30 s) pass the same checks
-        run: node scripts/y8/check.mjs submission-y8/stick-duel-y8-v1.zip
+      - name: Committed game zip (submission-y8/stick-duel-y8-v<version>.zip) and media (exact sizes, H.264 MP4 1280x720 30 s) pass the same checks
+        run: node scripts/y8/check.mjs
+      - name: Committed media zip (8 screenshots + the 30 s video)
+        run: node scripts/y8/check.mjs --media-zip "submission-y8/stick-duel-y8-media-v$(node -p "require('./package.json').version").zip"
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
-      - name: Playwright smoke test of dist-y8 (stubbed SDK; loads, no ad before init, start / next on clicks, rewarded, blur / hidden pause, ad blocker, no console errors)
+      - name: Playwright smoke test of dist-y8 (stubbed SDK; loads, no ad before init, 180 s ad window, labelled rewarded buttons en + fr, blur / hidden pause, ad blocker, no console errors)
         run: npm run test:e2e:y8
       - uses: actions/upload-artifact@v4
         if: failure()

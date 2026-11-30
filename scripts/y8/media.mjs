@@ -1,15 +1,13 @@
-// Y8 media (docs.y8.com/studio/media), all into submission-y8/media/, from the real game (the web build, dist/):
+// Y8 media (docs.y8.com/studio/media), all into submission-y8/media/, from the real game (the web build, dist/: no ads):
 //  - screenshot-760x570-{1..4}.jpg (Standard Screenshot) and screenshot-1280x720-{1..4}.jpg (Widescreen Screenshot):
-//    four gameplay moments (no menus, no title screen), each rendered natively at both sizes
+//    four active-gameplay moments (no menus, no title, no result screens), each rendered natively at both sizes
 //  - promo-landscape-1920x1080.jpg, promo-portrait-1080x1920.jpg, promo-card-760x570.jpg: the game's cover scene with
 //    the logo (App.coverShot, as scripts/covers.mjs) rendered at those sizes
-//  - gameplay-1280x720.mp4: ONE continuous, unedited take of real play (Frostbite Lake boss, the player's shots by the game's
-//    own "drag back and release" helper demoShot, the boss by the game's AI), 30 fps, every frame rendered, no sound.
-//    The first frame is already gameplay; the headshot knockout with its kill cam lands well inside the first 20 s.
-//  - gameplay-960x720.mp4: the same take for the 4:3 slot, scaled to 960x540 over a blurred fill of itself (so the
-//    HUD and both fighters stay in frame; a 4:3 crop would cut them)
-// The game runs on Playwright's fake clock, paused and stepped 1/30 s per frame, so the video plays at the real game speed
-// however long a screenshot takes; CSS animations (toasts, stars) are stepped with it.
+//  - gameplay-1280x720.mp4: 30 s, ONE continuous take recorded by Playwright (recordVideo, 1280x720) at the real game
+//    speed: the Castle Ramparts boss duel from the Fight click on (the player's shots by the game's own "drag back and
+//    release" helper demoShot, the boss by the game's AI); no cuts, no menus, no result screen, no ads, no sound.
+//    MP4 H.264 (the recording re-encoded as is), < 50 MB.
+// Screenshots run on Playwright's fake clock, paused and stepped 1/30 s per frame (CSS animations stepped with it).
 // Usage: npm run build && node scripts/y8/media.mjs [--only shots,promos,video] [--shot 3]
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, rmSync, statSync } from 'node:fs';
@@ -161,7 +159,7 @@ const SHOTS = [
   },
 ];
 
-const TAKE = { world: 5, level: 10, seconds: 26, fps: 30, killcamBy: 18 };
+const TAKE = { world: 2, level: 10, seconds: 30, attempts: 8 };
 
 const server = await preview({ preview: { port: PORT, strictPort: true }, logLevel: 'error' });
 const browser = await chromium.launch(process.env.PW_CHROMIUM_PATH ? { executablePath: process.env.PW_CHROMIUM_PATH } : {});
@@ -207,51 +205,59 @@ try {
   }
 
   if (only.includes('video')) {
-    const dir = `${OUT}/.frames`;
+    // One continuous take recorded by Playwright itself (recordVideo, 1280x720), the game on the real clock at its real
+    // speed, in the ad-free web build. The recording starts when the page opens, so the take is the stretch that begins
+    // the moment the duel starts (Fight) and runs for 30 s: the frames before it (page load, title) are left out,
+    // nothing inside it is cut. A take in which the duel ends (result screen) before the 30 s are over is dropped.
+    const dir = `${OUT}/.rec`;
+    const wide = `${OUT}/gameplay-1280x720.mp4`;
     let ok = false;
-    for (let attempt = 1; attempt <= 6 && !ok; attempt++) {
+    for (let attempt = 1; attempt <= TAKE.attempts && !ok; attempt++) {
       rmSync(dir, { recursive: true, force: true });
       mkdirSync(dir, { recursive: true });
-      const { ctx, page, errors } = await open(browser, 1280, 720);
-      await startDuel(page, TAKE.world, TAKE.level);
-      const n = TAKE.seconds * TAKE.fps;
-      let dropped = false;
-      for (let i = 0; i < n; i++) {
-        await step(page);
-        await page.screenshot({ path: `${dir}/f${String(i).padStart(4, '0')}.jpg`, type: 'jpeg', quality: 95 });
-        // a take without the knockout in time (or with the player knocked out) is dropped at once
-        if (i % 15 === 0) {
-          const s = await page.evaluate(() => ({ kc: window.__ev.some((e) => e.type === 'killcam'), lost: window.__ev.some((e) => e.type === 'over' && e.winner !== 0) }));
-          if (s.lost || (!s.kc && i / TAKE.fps > TAKE.killcamBy)) {
-            dropped = true;
-            break;
-          }
-        }
-      }
+      const ctx = await browser.newContext({
+        viewport: { width: 1280, height: 720 },
+        deviceScaleFactor: 1,
+        locale: 'en-US',
+        recordVideo: { dir, size: { width: 1280, height: 720 } },
+      });
+      const page = await ctx.newPage();
+      const recStart = Date.now();
+      const errors = [];
+      page.on('pageerror', (e) => errors.push(e.message));
+      await page.addInitScript(returning);
+      await page.goto(BASE);
+      await page.waitForSelector('#play');
+      await page.waitForTimeout(500);
+      await startDuel(page, TAKE.world, TAKE.level, { head: false, think: 900 });
+      const fightAt = (Date.now() - recStart) / 1000;
+      await page.waitForTimeout((TAKE.seconds + 1.5) * 1000);
       const ev = await page.evaluate(() => window.__ev);
+      const result = await page.locator('.card.result').count();
+      const video = page.video();
       await ctx.close();
+      const webm = await video.path();
       if (errors.length) throw new Error(`page errors: ${errors.join(' | ')}`);
-      const kc = ev.find((e) => e.type === 'killcam');
       const over = ev.find((e) => e.type === 'over');
-      console.info(`take ${attempt}: ${ev.map((e) => `${e.t.toFixed(1)}s ${e.type}${e.side !== undefined ? `:${e.side}` : ''}${e.zone ? `:${e.zone}` : ''}${e.ko ? ':KO' : ''}`).join(', ')}`);
-      ok = !dropped && !!kc && kc.t <= TAKE.killcamBy && over?.winner === 0 && over.t < TAKE.seconds - 6;
+      const shots = ev.filter((e) => e.type === 'fire');
+      console.info(`take ${attempt}: fight at ${fightAt.toFixed(2)} s; ${ev.map((e) => `${e.t.toFixed(1)}s ${e.type}${e.side !== undefined ? `:${e.side}` : ''}${e.zone ? `:${e.zone}` : ''}${e.ko ? ':KO' : ''}`).join(', ')}`);
+      // the duel must still be on after the 30 s (no result screen in the take) with both fighters shooting
+      ok = !over && !result && shots.filter((e) => e.side === 0).length >= 3 && shots.filter((e) => e.side === 1).length >= 2;
+      if (!ok) continue;
+      // the take: from the Fight click (+ a small margin for the frame to land), 30 s, re-encoded to H.264 as is
+      execFileSync('ffmpeg', [
+        '-y', '-loglevel', 'error', '-ss', (fightAt + 0.2).toFixed(2), '-i', webm, '-t', String(TAKE.seconds),
+        '-c:v', 'libx264', '-profile:v', 'high', '-preset', 'slow', '-crf', '18', '-pix_fmt', 'yuv420p', '-r', '25',
+        '-movflags', '+faststart', '-an', wide,
+      ]);
+      // the first frame of the take, to look at
+      execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', wide, '-frames:v', '1', `${OUT}/.first-frame.png`]);
     }
-    if (!ok) throw new Error('no take with the knockout inside the first 20 s');
-    const enc = ['-c:v', 'libx264', '-profile:v', 'high', '-preset', 'slow', '-crf', '20', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', '-an'];
-    const wide = `${OUT}/gameplay-1280x720.mp4`;
-    execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-framerate', String(TAKE.fps), '-i', `${dir}/f%04d.jpg`, ...enc, wide]);
-    const square = `${OUT}/gameplay-960x720.mp4`;
-    execFileSync('ffmpeg', [
-      '-y', '-loglevel', 'error', '-i', wide,
-      '-filter_complex', '[0:v]split[a][b];[a]scale=960:720:force_original_aspect_ratio=increase,crop=960:720,gblur=sigma=24,eq=brightness=-0.12[bg];[b]scale=960:540:flags=lanczos[fg];[bg][fg]overlay=0:90,setsar=1',
-      ...enc, square,
-    ]);
     rmSync(dir, { recursive: true, force: true });
-    for (const f of [wide, square]) {
-      const s = statSync(f).size;
-      if (s >= 50 * MB) throw new Error(`${f}: ${s} bytes (limit 50 MB)`);
-      console.info(`${f} (${(s / MB).toFixed(1)} MB, ${TAKE.seconds} s)`);
-    }
+    if (!ok) throw new Error(`no take with ${TAKE.seconds} s of uninterrupted duel`);
+    const s = statSync(wide).size;
+    if (s >= 50 * MB) throw new Error(`${wide}: ${s} bytes (limit 50 MB)`);
+    console.info(`${wide} (${(s / MB).toFixed(1)} MB, ${TAKE.seconds} s)`);
   }
 } finally {
   await browser.close();
