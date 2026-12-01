@@ -1,11 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AD_PACE_MS, AdPacer } from '../../src/platform/adpacer';
 import { AD_MAX_MS, AD_START_TIMEOUT_MS, Y8_APP_ID, Y8_GAME_ID, Y8Platform, type Y8ShowAdOptions } from '../../src/platform/y8';
 
 type Handler = () => void;
 type Behave = (o: Y8ShowAdOptions) => Promise<unknown> | unknown;
 
-/** minimal window / document with event listeners, a `y8` global and a recordable showAd */
-function env(behave: Behave = () => new Promise(() => {}), opts: { sdk?: boolean; loadedEarly?: boolean } = {}) {
+/**
+ * minimal window / document with event listeners, a `y8` global and a recordable showAd. The 180 s ad pacer runs on
+ * `clock.t` (ms since game start): by default the game has been running 180 s, so the first interstitial is allowed;
+ * `fresh: true` starts right at game start.
+ */
+function env(behave: Behave = () => new Promise(() => {}), opts: { sdk?: boolean; loadedEarly?: boolean; fresh?: boolean } = {}) {
   const on: Record<string, { fn: Handler; once?: boolean }[]> = {};
   const target = () => ({
     addEventListener: (t: string, fn: Handler, o?: { once?: boolean }) => (on[t] ??= []).push({ fn, once: o?.once }),
@@ -35,8 +40,10 @@ function env(behave: Behave = () => new Promise(() => {}), opts: { sdk?: boolean
   vi.stubGlobal('window', win);
   vi.stubGlobal('document', doc);
   const log: string[] = [];
-  const y8 = new Y8Platform({ onAdPause: (p) => log.push(p ? 'pause' : 'resume') });
-  return { y8, sdk, calls, log, fire, doc };
+  const clock = { t: 0 };
+  const y8 = new Y8Platform({ onAdPause: (p) => log.push(p ? 'pause' : 'resume') }, undefined, undefined, new AdPacer(() => clock.t));
+  if (!opts.fresh) clock.t = AD_PACE_MS;
+  return { y8, sdk, calls, log, fire, doc, clock };
 }
 
 async function ready(e: ReturnType<typeof env>) {
@@ -131,7 +138,7 @@ describe('Y8 SDK init', () => {
 });
 
 describe('Y8 interstitials', () => {
-  it("'start' once on the first Play, 'next' at every break (no cap of our own); paused in beforeAd, resumed in afterAd", async () => {
+  it("'start' once on the first Play, then 'next' at most every 180 s; paused in beforeAd, resumed in afterAd", async () => {
     const e = env(plays());
     await ready(e);
     const a = e.y8.preroll();
@@ -141,6 +148,7 @@ describe('Y8 interstitials', () => {
     expect(e.log).toEqual(['pause', 'resume']);
     await e.y8.preroll(); // second Play: nothing
     for (let i = 0; i < 3; i++) {
+      e.clock.t += AD_PACE_MS;
       const n = e.y8.midgame();
       await vi.advanceTimersByTimeAsync(1000);
       await n;
@@ -209,6 +217,123 @@ describe('Y8 interstitials', () => {
     e.y8.gameplayStart();
     await e.y8.midgame();
     expect(e.calls).toEqual(['init']);
+  });
+});
+
+describe('Y8 ad scheduler: at most one interstitial every 180 s', () => {
+  /** one interstitial break (a result screen's button), played to its end */
+  async function brk(e: ReturnType<typeof env>, kind: 'midgame' | 'preroll' = 'midgame') {
+    const p = e.y8[kind]();
+    await vi.advanceTimersByTimeAsync(1000);
+    await p;
+  }
+  const shown = (e: ReturnType<typeof env>) => e.calls.filter((c) => c !== 'init');
+
+  it('AdPacer: blocked for 180 s from game start and from the last ad, allowed at 180 s', () => {
+    let t = 1_000_000;
+    const p = new AdPacer(() => t);
+    expect(p.canShowInterstitial()).toBe(false);
+    expect(p.msUntilNext()).toBe(AD_PACE_MS);
+    t += AD_PACE_MS - 1;
+    expect(p.canShowInterstitial()).toBe(false);
+    expect(p.msUntilNext()).toBe(1);
+    t += 1;
+    expect(p.canShowInterstitial()).toBe(true);
+    expect(p.msUntilNext()).toBe(0);
+    p.markAdShown();
+    expect(p.canShowInterstitial()).toBe(false);
+    t += 179_999;
+    expect(p.canShowInterstitial()).toBe(false);
+    t += 1;
+    expect(p.canShowInterstitial()).toBe(true);
+  });
+
+  it('first 180 s after game start: no start ad on Play and no next ad at level end / retry / menu', async () => {
+    const e = env(plays(), { fresh: true });
+    await ready(e);
+    e.clock.t = 5_000;
+    await brk(e, 'preroll'); // first Play
+    for (const t of [40_000, 80_000, 120_000, 179_999]) {
+      e.clock.t = t;
+      await brk(e); // a level ends: Next / Retry / Menu
+    }
+    expect(shown(e)).toEqual([]);
+    expect(e.log).toEqual([]);
+    e.clock.t = AD_PACE_MS;
+    await brk(e);
+    expect(shown(e)).toEqual(['showAd:next']);
+  });
+
+  it('never an interstitial after every level: levels of 30–60 s get one ad per 180 s at most', async () => {
+    const e = env(plays());
+    await ready(e);
+    const times: number[] = [];
+    const before = () => shown(e).length;
+    for (let level = 0; level < 20; level++) {
+      e.clock.t += 30_000 + (level % 4) * 10_000; // a level lasts 30–60 s
+      const n = before();
+      await brk(e);
+      if (before() > n) times.push(e.clock.t);
+    }
+    expect(times.length).toBeGreaterThan(1);
+    expect(times.length).toBeLessThan(20 / 2);
+    for (let i = 1; i < times.length; i++) expect(times[i]! - times[i - 1]!).toBeGreaterThanOrEqual(AD_PACE_MS);
+  });
+
+  it('the timestamp is set when an ad starts: a break with no ad does not reset it', async () => {
+    let fill = false;
+    const e = env((o) => (fill ? plays()(o) : o.adBreakDone?.({ breakStatus: 'noAdPreloaded' })));
+    await ready(e);
+    await brk(e); // allowed, no fill
+    e.clock.t += 1000;
+    fill = true;
+    await brk(e); // still allowed: nothing was shown
+    expect(shown(e)).toEqual(['showAd:next', 'showAd:next']);
+    e.clock.t += AD_PACE_MS - 1;
+    await brk(e);
+    expect(shown(e)).toHaveLength(2);
+  });
+
+  it('a rewarded ad counts as an ad (it interrupts play) but is never itself blocked', async () => {
+    const e = env(plays('viewed'), { fresh: true });
+    await ready(e);
+    e.clock.t = 10_000; // inside the first 180 s: rewarded still works (the player asked for it)
+    const r = e.y8.rewarded();
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(r).resolves.toBe(true);
+    e.clock.t = 10_000 + AD_PACE_MS - 1;
+    await brk(e);
+    expect(shown(e)).toEqual(['showAd:reward']);
+    e.clock.t = 10_000 + AD_PACE_MS;
+    await brk(e);
+    expect(shown(e)).toEqual(['showAd:reward', 'showAd:next']);
+    e.clock.t += 60_000;
+    const r2 = e.y8.rewarded(); // a second rewarded right after an interstitial: allowed
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(r2).resolves.toBe(true);
+    expect(shown(e)).toEqual(['showAd:reward', 'showAd:next', 'showAd:reward']);
+  });
+
+  it('the start ad is only tried on the first Play (a Play after the window does not bring it back)', async () => {
+    const e = env(plays(), { fresh: true });
+    await ready(e);
+    e.clock.t = 1_000;
+    await brk(e, 'preroll');
+    e.clock.t = 400_000;
+    await brk(e, 'preroll');
+    expect(shown(e)).toEqual([]);
+  });
+
+  it('default clock: the platform made at boot counts the 180 s from that moment (Date.now)', async () => {
+    vi.setSystemTime(new Date('2026-11-30T12:00:00Z'));
+    const e = env(plays());
+    const y8 = new Y8Platform({ onAdPause: () => {} });
+    expect(y8.pacer.canShowInterstitial()).toBe(false);
+    vi.setSystemTime(new Date('2026-11-30T12:02:59.999Z'));
+    expect(y8.pacer.canShowInterstitial()).toBe(false);
+    vi.setSystemTime(new Date('2026-11-30T12:03:00Z'));
+    expect(y8.pacer.canShowInterstitial()).toBe(true);
+    expect(e.calls).toEqual([]);
   });
 });
 

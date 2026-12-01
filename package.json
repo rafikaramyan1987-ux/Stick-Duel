@@ -1,7 +1,7 @@
 {
   "name": "stick-duel",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "type": "module",
   "description": "Stick Duel — a juicy turn-based 2D physics duel with stick-figure ragdolls, six worlds and six bosses.",
   "license": "UNLICENSED",
@@ -45,7 +45,8 @@
     "images:gamemonetize": "node scripts/gamemonetize/images.mjs",
     "submission:y8": "npm run build:y8 && node scripts/y8/zip.mjs",
     "check:y8": "node scripts/y8/check.mjs",
-    "media:y8": "node scripts/y8/media.mjs"
+    "media:y8": "node scripts/y8/media.mjs",
+    "media-zip:y8": "node scripts/y8/media-zip.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

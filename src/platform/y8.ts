@@ -1,4 +1,5 @@
 import type { AdHooks, AdsUnavailable, Platform, StorageLike } from './ads';
+import { AdPacer } from './adpacer';
 
 /**
  * Y8 SDK adapter (https://docs.y8.com/sdk/advertising/, /sdk/ad-placement-guidelines/, /studio/game-requirements/).
@@ -11,8 +12,10 @@ import type { AdHooks, AdsUnavailable, Platform, StorageLike } from './ads';
  *   and `y8Sdk.onAuth(...)`, then `window.y8.emitReadyEvent()` in case the SDK had already loaded. Guest play always
  *   works: onAuth only logs, nothing waits for a login. No ad call before init.
  * - Interstitials, only from a click outside gameplay: type 'start' on the first Play of the title (App.prerollThen),
- *   type 'next' on Next / Retry / Menu of a result screen (App.breakThen, with no throttle of the game's own in this
- *   build: the SDK paces them). A break that shows no ad continues at once.
+ *   type 'next' on Next / Retry / Menu of a result screen (App.breakThen). Y8 rule (build 1.0.1): at most one every
+ *   180 s (AdPacer, src/platform/adpacer.ts): one timestamp of the last ad that interrupted play (any type, set when
+ *   the ad starts), counted from game start, so none in the first 180 s and never one after every level; a skipped
+ *   or empty break continues at once.
  * - Pause + mute in beforeAd, resume + restore audio (the player's settings) in afterAd. Every request settles
  *   exactly once: adBreakDone, .catch() / a throw, nothing started within 8 s, or AD_MAX_MS in all.
  * - Rewarded (type 'reward'): beforeReward(showAdFn) calls showAdFn(); the reward only after adViewed; adDismissed or
@@ -83,6 +86,8 @@ export class Y8Platform implements Platform {
     private readonly hooks: AdHooks,
     private readonly appId = Y8_APP_ID,
     private readonly gameId = Y8_GAME_ID,
+    /** created with the platform at boot = game start */
+    readonly pacer = new AdPacer(),
   ) {}
 
   /** The portal snippet; waits for `y8sdk.ready` at most `waitMs` (with an ad blocker it never comes). */
@@ -188,6 +193,7 @@ export class Y8Platform implements Platform {
         beforeAd: () => {
           if (done) return;
           started = true;
+          this.pacer.markAdShown();
           this.setPaused('ad', true);
         },
         afterAd: () => this.setPaused('ad', false),
@@ -197,6 +203,7 @@ export class Y8Platform implements Platform {
         opts.beforeReward = (showAdFn) => {
           if (done) return;
           started = true;
+          this.pacer.markAdShown();
           try {
             showAdFn();
           } catch {
@@ -220,15 +227,17 @@ export class Y8Platform implements Platform {
     });
   }
 
-  /** 'start' on the first Play click of the session. */
+  /** 'start' on the first Play click of the session (skipped inside the 180 s window, like every interstitial). */
   async preroll(): Promise<void> {
     if (!this.y8Sdk || this.startShown) return;
     this.startShown = true;
+    if (!this.pacer.canShowInterstitial()) return;
     await this.showAd('start', 'start-game');
   }
 
-  /** 'next' on a result screen's Next / Retry / Menu; the SDK alone paces them. */
+  /** 'next' on a result screen's Next / Retry / Menu, only if 180 s have passed since game start / the last ad. */
   async midgame(): Promise<void> {
+    if (!this.pacer.canShowInterstitial()) return;
     await this.showAd('next', 'next-level');
   }
 
