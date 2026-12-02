@@ -1171,7 +1171,7 @@ export class App {
    * Natural break (a result screen's buttons, so never during play and never before a level / round is over): a
    * midgame ad before continuing. Playgama: at every break, with no throttle of the game's own (Bridge's
    * minimumDelayBetweenInterstitial paces them, as Playgama's docs require); Y8: at every break too, and the Y8
-   * adapter's AdPacer skips it unless 180 s have passed since game start / the last ad (src/platform/adpacer.ts);
+   * adapter's AdPacer skips it unless 180 s have passed since the last ad (src/platform/adpacer.ts);
    * other builds: MidgameThrottle.
    */
   private async breakThen(next: () => void): Promise<void> {

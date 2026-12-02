@@ -6,11 +6,10 @@ type Handler = () => void;
 type Behave = (o: Y8ShowAdOptions) => Promise<unknown> | unknown;
 
 /**
- * minimal window / document with event listeners, a `y8` global and a recordable showAd. The 180 s ad pacer runs on
- * `clock.t` (ms since game start): by default the game has been running 180 s, so the first interstitial is allowed;
- * `fresh: true` starts right at game start.
+ * minimal window / document with event listeners, a `y8` global and a recordable showAd. The 180 s ad pacer runs on a
+ * fake clock, `clock.t` (ms since game start).
  */
-function env(behave: Behave = () => new Promise(() => {}), opts: { sdk?: boolean; loadedEarly?: boolean; fresh?: boolean } = {}) {
+function env(behave: Behave = () => new Promise(() => {}), opts: { sdk?: boolean; loadedEarly?: boolean } = {}) {
   const on: Record<string, { fn: Handler; once?: boolean }[]> = {};
   const target = () => ({
     addEventListener: (t: string, fn: Handler, o?: { once?: boolean }) => (on[t] ??= []).push({ fn, once: o?.once }),
@@ -42,7 +41,6 @@ function env(behave: Behave = () => new Promise(() => {}), opts: { sdk?: boolean
   const log: string[] = [];
   const clock = { t: 0 };
   const y8 = new Y8Platform({ onAdPause: (p) => log.push(p ? 'pause' : 'resume') }, undefined, undefined, new AdPacer(() => clock.t));
-  if (!opts.fresh) clock.t = AD_PACE_MS;
   return { y8, sdk, calls, log, fire, doc, clock };
 }
 
@@ -138,7 +136,7 @@ describe('Y8 SDK init', () => {
 });
 
 describe('Y8 interstitials', () => {
-  it("'start' once on the first Play, then 'next' at most every 180 s; paused in beforeAd, resumed in afterAd", async () => {
+  it("'start' on the first Start click, then 'next' at most every 180 s; paused in beforeAd, resumed in afterAd", async () => {
     const e = env(plays());
     await ready(e);
     const a = e.y8.preroll();
@@ -146,7 +144,7 @@ describe('Y8 interstitials', () => {
     await vi.advanceTimersByTimeAsync(1000);
     await a;
     expect(e.log).toEqual(['pause', 'resume']);
-    await e.y8.preroll(); // second Play: nothing
+    await e.y8.preroll(); // a second Start right away: nothing (less than 180 s)
     for (let i = 0; i < 3; i++) {
       e.clock.t += AD_PACE_MS;
       const n = e.y8.midgame();
@@ -220,18 +218,29 @@ describe('Y8 interstitials', () => {
   });
 });
 
-describe('Y8 ad scheduler: at most one interstitial every 180 s', () => {
-  /** one interstitial break (a result screen's button), played to its end */
-  async function brk(e: ReturnType<typeof env>, kind: 'midgame' | 'preroll' = 'midgame') {
-    const p = e.y8[kind]();
+describe('Y8 ad scheduler: first interstitial on the first Start click, then at most one every 180 s', () => {
+  type Click = 'start' | 'retry' | 'next' | 'menu';
+  /** a player's click at `sec` seconds after game start; the ad (if any) plays 1 s and the game continues */
+  async function click(e: ReturnType<typeof env>, sec: number, what: Click) {
+    e.clock.t = sec * 1000;
+    const p = what === 'start' ? e.y8.preroll() : e.y8.midgame();
     await vi.advanceTimersByTimeAsync(1000);
     await p;
   }
+  async function reward(e: ReturnType<typeof env>, sec: number) {
+    e.clock.t = sec * 1000;
+    const r = e.y8.rewarded();
+    await vi.advanceTimersByTimeAsync(1000);
+    return r;
+  }
   const shown = (e: ReturnType<typeof env>) => e.calls.filter((c) => c !== 'init');
 
-  it('AdPacer: blocked for 180 s from game start and from the last ad, allowed at 180 s', () => {
+  it('AdPacer: the first interstitial is allowed at once; then 180 s from the last ad', () => {
     let t = 1_000_000;
     const p = new AdPacer(() => t);
+    expect(p.canShowInterstitial()).toBe(true);
+    expect(p.msUntilNext()).toBe(0);
+    p.markAdShown();
     expect(p.canShowInterstitial()).toBe(false);
     expect(p.msUntilNext()).toBe(AD_PACE_MS);
     t += AD_PACE_MS - 1;
@@ -240,100 +249,130 @@ describe('Y8 ad scheduler: at most one interstitial every 180 s', () => {
     t += 1;
     expect(p.canShowInterstitial()).toBe(true);
     expect(p.msUntilNext()).toBe(0);
-    p.markAdShown();
-    expect(p.canShowInterstitial()).toBe(false);
-    t += 179_999;
-    expect(p.canShowInterstitial()).toBe(false);
-    t += 1;
-    expect(p.canShowInterstitial()).toBe(true);
   });
 
-  it('first 180 s after game start: no start ad on Play and no next ad at level end / retry / menu', async () => {
-    const e = env(plays(), { fresh: true });
+  it('Start 5 s → ad; Retry 30/60/150 s → none; Next 200 s → ad; Retry 250 s → none; Next 390 s → ad; rewarded 400 s restarts the timer (none at 450 s, one at 580 s)', async () => {
+    const e = env(plays('viewed'));
     await ready(e);
-    e.clock.t = 5_000;
-    await brk(e, 'preroll'); // first Play
-    for (const t of [40_000, 80_000, 120_000, 179_999]) {
-      e.clock.t = t;
-      await brk(e); // a level ends: Next / Retry / Menu
-    }
-    expect(shown(e)).toEqual([]);
-    expect(e.log).toEqual([]);
-    e.clock.t = AD_PACE_MS;
-    await brk(e);
-    expect(shown(e)).toEqual(['showAd:next']);
+    const log: string[] = [];
+    const step = async (sec: number, what: Click) => {
+      const n = shown(e).length;
+      await click(e, sec, what);
+      log.push(`${sec}s ${what}: ${shown(e).length > n ? shown(e).at(-1) : 'none'}`);
+    };
+    await step(5, 'start');
+    await step(30, 'retry');
+    await step(60, 'retry');
+    await step(150, 'retry');
+    await step(200, 'next');
+    await step(250, 'retry');
+    await step(390, 'next');
+    await expect(reward(e, 400)).resolves.toBe(true);
+    log.push('400s rewarded: showAd:reward');
+    await step(450, 'retry');
+    await step(579, 'next');
+    await step(580, 'next');
+    expect(log).toEqual([
+      '5s start: showAd:start',
+      '30s retry: none',
+      '60s retry: none',
+      '150s retry: none',
+      '200s next: showAd:next',
+      '250s retry: none',
+      '390s next: showAd:next',
+      '400s rewarded: showAd:reward',
+      '450s retry: none',
+      '579s next: none',
+      '580s next: showAd:next',
+    ]);
+    // every ad paused + muted the game and resumed it after
+    expect(e.log).toEqual(Array.from({ length: 5 }, () => ['pause', 'resume']).flat());
+  });
+
+  it('every click kind qualifies once 180 s have passed: Start, Retry, Next, Back to menu', async () => {
+    const e = env(plays());
+    await ready(e);
+    await click(e, 1, 'start');
+    await click(e, 181, 'retry');
+    await click(e, 361, 'menu');
+    await click(e, 541, 'start');
+    await click(e, 721, 'next');
+    expect(shown(e)).toEqual(['showAd:start', 'showAd:next', 'showAd:next', 'showAd:start', 'showAd:next']);
   });
 
   it('never an interstitial after every level: levels of 30–60 s get one ad per 180 s at most', async () => {
     const e = env(plays());
     await ready(e);
-    const times: number[] = [];
-    const before = () => shown(e).length;
+    await click(e, 2, 'start');
+    const times: number[] = [2];
+    let sec = 2;
     for (let level = 0; level < 20; level++) {
-      e.clock.t += 30_000 + (level % 4) * 10_000; // a level lasts 30–60 s
-      const n = before();
-      await brk(e);
-      if (before() > n) times.push(e.clock.t);
+      sec += 30 + (level % 4) * 10; // a level lasts 30–60 s, then Next
+      const n = shown(e).length;
+      await click(e, sec, 'next');
+      if (shown(e).length > n) times.push(sec);
     }
-    expect(times.length).toBeGreaterThan(1);
-    expect(times.length).toBeLessThan(20 / 2);
-    for (let i = 1; i < times.length; i++) expect(times[i]! - times[i - 1]!).toBeGreaterThanOrEqual(AD_PACE_MS);
+    expect(times.length).toBeGreaterThan(2);
+    expect(times.length).toBeLessThan(21 / 2);
+    for (let i = 1; i < times.length; i++) expect(times[i]! - times[i - 1]!).toBeGreaterThanOrEqual(AD_PACE_MS / 1000);
   });
 
-  it('the timestamp is set when an ad starts: a break with no ad does not reset it', async () => {
+  it('a first Start whose break shows no ad (not ready / no fill) does not count: the next click tries again', async () => {
     let fill = false;
-    const e = env((o) => (fill ? plays()(o) : o.adBreakDone?.({ breakStatus: 'noAdPreloaded' })));
+    const e = env((o) => (fill ? plays()(o) : o.adBreakDone?.({ breakStatus: 'notReady' })));
     await ready(e);
-    await brk(e); // allowed, no fill
-    e.clock.t += 1000;
+    await click(e, 3, 'start');
     fill = true;
-    await brk(e); // still allowed: nothing was shown
-    expect(shown(e)).toEqual(['showAd:next', 'showAd:next']);
-    e.clock.t += AD_PACE_MS - 1;
-    await brk(e);
+    await click(e, 40, 'retry');
+    expect(shown(e)).toEqual(['showAd:start', 'showAd:next']);
+    await click(e, 100, 'retry');
     expect(shown(e)).toHaveLength(2);
   });
 
-  it('a rewarded ad counts as an ad (it interrupts play) but is never itself blocked', async () => {
-    const e = env(plays('viewed'), { fresh: true });
-    await ready(e);
-    e.clock.t = 10_000; // inside the first 180 s: rewarded still works (the player asked for it)
-    const r = e.y8.rewarded();
-    await vi.advanceTimersByTimeAsync(1000);
-    await expect(r).resolves.toBe(true);
-    e.clock.t = 10_000 + AD_PACE_MS - 1;
-    await brk(e);
-    expect(shown(e)).toEqual(['showAd:reward']);
-    e.clock.t = 10_000 + AD_PACE_MS;
-    await brk(e);
-    expect(shown(e)).toEqual(['showAd:reward', 'showAd:next']);
-    e.clock.t += 60_000;
-    const r2 = e.y8.rewarded(); // a second rewarded right after an interstitial: allowed
-    await vi.advanceTimersByTimeAsync(1000);
-    await expect(r2).resolves.toBe(true);
-    expect(shown(e)).toEqual(['showAd:reward', 'showAd:next', 'showAd:reward']);
-  });
-
-  it('the start ad is only tried on the first Play (a Play after the window does not bring it back)', async () => {
-    const e = env(plays(), { fresh: true });
-    await ready(e);
-    e.clock.t = 1_000;
-    await brk(e, 'preroll');
-    e.clock.t = 400_000;
-    await brk(e, 'preroll');
-    expect(shown(e)).toEqual([]);
-  });
-
-  it('default clock: the platform made at boot counts the 180 s from that moment (Date.now)', async () => {
-    vi.setSystemTime(new Date('2026-11-30T12:00:00Z'));
+  it('a Start click before the SDK is ready shows nothing; the first click after it does', async () => {
     const e = env(plays());
-    const y8 = new Y8Platform({ onAdPause: () => {} });
-    expect(y8.pacer.canShowInterstitial()).toBe(false);
-    vi.setSystemTime(new Date('2026-11-30T12:02:59.999Z'));
-    expect(y8.pacer.canShowInterstitial()).toBe(false);
-    vi.setSystemTime(new Date('2026-11-30T12:03:00Z'));
-    expect(y8.pacer.canShowInterstitial()).toBe(true);
-    expect(e.calls).toEqual([]);
+    const p = e.y8.init(1000);
+    await click(e, 1, 'start');
+    expect(shown(e)).toEqual([]);
+    e.fire('y8sdk.ready');
+    await p;
+    await click(e, 4, 'start');
+    expect(shown(e)).toEqual(['showAd:start']);
+  });
+
+  it('never during gameplay, even when 180 s have passed', async () => {
+    const e = env(plays());
+    await ready(e);
+    e.y8.gameplayStart();
+    await click(e, 500, 'next');
+    expect(shown(e)).toEqual([]);
+    e.y8.gameplayStop();
+    await click(e, 501, 'next');
+    expect(shown(e)).toEqual(['showAd:next']);
+  });
+
+  it('rewarded ads are never blocked: one right after an interstitial still plays', async () => {
+    const e = env(plays('viewed'));
+    await ready(e);
+    await click(e, 1, 'start');
+    await expect(reward(e, 10)).resolves.toBe(true);
+    expect(shown(e)).toEqual(['showAd:start', 'showAd:reward']);
+  });
+
+  it('showAd gets the documented options: type start / next, a stable name, beforeAd / afterAd / adBreakDone', async () => {
+    const e = env(plays());
+    await ready(e);
+    await click(e, 1, 'start');
+    await click(e, 200, 'next');
+    const [a, b] = e.sdk.showAd.mock.calls.map((c) => c[0]);
+    expect(a).toMatchObject({ type: 'start', name: 'start-game' });
+    expect(b).toMatchObject({ type: 'next', name: 'next-level' });
+    for (const o of [a!, b!]) {
+      expect(typeof o.beforeAd).toBe('function');
+      expect(typeof o.afterAd).toBe('function');
+      expect(typeof o.adBreakDone).toBe('function');
+      expect(o.beforeReward).toBeUndefined();
+    }
   });
 });
 

@@ -203,7 +203,7 @@ jobs:
 
   y8:
     # Y8: y8.min.js from Y8's CDN (async, never bundled), initialized as the portal snippet; 'start' / 'next'
-    # interstitials on clicks, at most one every 180 s (none in the first 180 s); rewarded buttons marked "▶ AD" +
+    # interstitials on clicks: the first on the first Start click, then at most one every 180 s; rewarded buttons marked "▶ AD" +
     # "Watch ad" (disabled "Ad unavailable" without an ad), reward only after adViewed; pause + mute on ads / hidden / blur
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -226,11 +226,11 @@ jobs:
         run: node scripts/y8/zip.mjs ci-y8/stick-duel-y8.zip
       - name: Committed game zip (submission-y8/stick-duel-y8-v<version>.zip) and media (exact sizes, H.264 MP4 1280x720 30 s) pass the same checks
         run: node scripts/y8/check.mjs
-      - name: Committed media zip (8 screenshots + the 30 s video)
-        run: node scripts/y8/check.mjs --media-zip "submission-y8/stick-duel-y8-media-v$(node -p "require('./package.json').version").zip"
+      - name: Committed media zip (8 screenshots + the 30 s video; approved by Y8 with 1.0.1, unchanged since)
+        run: node scripts/y8/check.mjs --media-zip submission-y8/stick-duel-y8-media-v1.0.1.zip
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
-      - name: Playwright smoke test of dist-y8 (stubbed SDK; loads, no ad before init, 180 s ad window, labelled rewarded buttons en + fr, blur / hidden pause, ad blocker, no console errors)
+      - name: Playwright smoke test of dist-y8 (stubbed SDK; loads, no ad before init, start ad on the first Start click then ≥ 180 s apart, labelled rewarded buttons en + fr, blur / hidden pause, ad blocker, no console errors)
         run: npm run test:e2e:y8
       - uses: actions/upload-artifact@v4
         if: failure()

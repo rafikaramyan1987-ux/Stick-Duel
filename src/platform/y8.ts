@@ -11,11 +11,11 @@ import { AdPacer } from './adpacer';
  *   `y8Sdk = y8.sdk()`, `y8Sdk.init({ appId, autoLogin: true }, { gameId, preloadAdBreaks: 'on', sound: 'on', onReady })`
  *   and `y8Sdk.onAuth(...)`, then `window.y8.emitReadyEvent()` in case the SDK had already loaded. Guest play always
  *   works: onAuth only logs, nothing waits for a login. No ad call before init.
- * - Interstitials, only from a click outside gameplay: type 'start' on the first Play of the title (App.prerollThen),
- *   type 'next' on Next / Retry / Menu of a result screen (App.breakThen). Y8 rule (build 1.0.1): at most one every
- *   180 s (AdPacer, src/platform/adpacer.ts): one timestamp of the last ad that interrupted play (any type, set when
- *   the ad starts), counted from game start, so none in the first 180 s and never one after every level; a skipped
- *   or empty break continues at once.
+ * - Interstitials (y8Sdk.showAd, as docs.y8.com/sdk/advertising), only from a player's click outside gameplay: type
+ *   'start' on Play / 2 Players / Endless of the title (App.prerollThen), type 'next' on Next / Retry / Map / Menu /
+ *   Rematch of a result screen (App.breakThen). Y8 rule (build 1.0.2, AdPacer in src/platform/adpacer.ts): the first
+ *   one on the first Start click once the SDK is ready, then only when 180 s have passed since the last ad of any kind
+ *   that started (rewarded included). A skipped or empty break continues at once.
  * - Pause + mute in beforeAd, resume + restore audio (the player's settings) in afterAd. Every request settles
  *   exactly once: adBreakDone, .catch() / a throw, nothing started within 8 s, or AD_MAX_MS in all.
  * - Rewarded (type 'reward'): beforeReward(showAdFn) calls showAdFn(); the reward only after adViewed; adDismissed or
@@ -77,7 +77,6 @@ export class Y8Platform implements Platform {
   private y8Sdk: Y8Sdk | null = null;
   private adSystemReady = false;
   private playing = false;
-  private startShown = false;
   private busy = false;
   private pausedBy = new Set<PauseReason>();
   private listening = false;
@@ -227,17 +226,15 @@ export class Y8Platform implements Platform {
     });
   }
 
-  /** 'start' on the first Play click of the session (skipped inside the 180 s window, like every interstitial). */
+  /** 'start' on a Start click (Play / 2 Players / Endless): the first one of the session, then at most every 180 s. */
   async preroll(): Promise<void> {
-    if (!this.y8Sdk || this.startShown) return;
-    this.startShown = true;
-    if (!this.pacer.canShowInterstitial()) return;
+    if (!this.y8Sdk || !this.pacer.canShowInterstitial()) return;
     await this.showAd('start', 'start-game');
   }
 
-  /** 'next' on a result screen's Next / Retry / Menu, only if 180 s have passed since game start / the last ad. */
+  /** 'next' on a result screen's Next / Retry / Map / Menu click, only if 180 s have passed since the last ad. */
   async midgame(): Promise<void> {
-    if (!this.pacer.canShowInterstitial()) return;
+    if (!this.y8Sdk || !this.pacer.canShowInterstitial()) return;
     await this.showAd('next', 'next-level');
   }
 

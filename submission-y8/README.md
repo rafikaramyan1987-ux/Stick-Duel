@@ -1,5 +1,27 @@
 # Stick Duel — Y8 submission
 
+## Version 1.0.2 (build 003)
+
+**Patch notes** (ready to paste)
+```
+Interstitial ad on Start, then at most once every 180 seconds on Start/Restart/Next clicks.
+```
+
+Answer to the Y8 review of build 002 (1.0.1): *"No interstitial ads were detected in the game. Please check that ads
+are displayed only after the player clicks Start, Restart, or similar buttons."* In 1.0.1 the game blocked every
+interstitial during the first 180 s after it started, so a short review session never saw one.
+
+- The first interstitial (`showAd({ type: 'start', name: 'start-game' })`) now plays on the player's first Start click
+  (Play / 2 Players / Endless) once the Y8 SDK is ready.
+- After that, an interstitial (`type: 'start'` on Start, `type: 'next'` on Retry / Next / Map / Menu / Rematch) plays
+  only on such a click, and only when at least 180 s have passed since the last ad of any kind (interstitial or
+  rewarded). Never during a duel, never after every level, never without a click. A break that showed no ad (not ready,
+  no fill) does not count, so the next click tries again.
+- The game pauses and mutes in `beforeAd` and resumes in `afterAd`; `adBreakDone` settles each request.
+- Rewarded buttons are unchanged from 1.0.1 ("▶ AD" badge + "Watch ad", reward only after the ad completed); a
+  rewarded ad restarts the 180 s.
+- Media: unchanged (approved with 1.0.1), still `stick-duel-y8-media-v1.0.1.zip`.
+
 ## Version 1.0.1 (build 002)
 
 **Patch notes** (ready to paste)
@@ -25,8 +47,8 @@ rewarded ads."*
   again. The reward is given only after the rewarded ad completed (`adViewed`).
 - Interstitials at most once every 180 s: the game keeps the time of the last ad that interrupted play (interstitial
   or rewarded) and skips any interstitial (first Play, Next / Retry / Map / Menu / Rematch) when less than 180 s have
-  passed since it, and during the first 180 s after the game starts. So there is never an interstitial after every
-  level. Rewarded ads are never blocked (the player asked for them) but reset the 180 s.
+  passed since it, and during the first 180 s after the game starts (removed in 1.0.2: the first interstitial now plays
+  on the first Start click). Rewarded ads are never blocked (the player asked for them) but reset the 180 s.
 - Nothing else changed: same gameplay, levels, saves and SDK setup; the other portals' builds are unaffected.
 
 - **App ID:** `6af4b1f4ca1c6869a74e0a2f` · **Game ID:** `292551` (already in the build)
@@ -37,7 +59,7 @@ rewarded ads."*
 
 | Y8 tab → slot | File (in this folder) | Spec (checked by `scripts/y8/check.mjs`) |
 |---|---|---|
-| **Builds** → upload build | `stick-duel-y8-v1.0.1.zip` (the game zip) | `index.html` at the zip root (a single file, everything inlined), relative paths only, ~190 KB |
+| **Builds** → upload build | `stick-duel-y8-v1.0.2.zip` (the game zip) | `index.html` at the zip root (a single file, everything inlined), relative paths only, ~190 KB |
 | **Media** (all of the below in one zip) | `stick-duel-y8-media-v1.0.1.zip` (the media zip) | the 8 screenshots + the 30 s gameplay video, flat |
 | **Media** → Standard Screenshot (4:3) | `media/screenshot-760x570-1.jpg` … `media/screenshot-760x570-4.jpg` | 760x570 JPG, < 2 MB |
 | **Media** → Widescreen Screenshot (16:9) | `media/screenshot-1280x720-1.jpg` … `media/screenshot-1280x720-4.jpg` | 1280x720 JPG, < 5 MB |
@@ -110,10 +132,10 @@ size works).
   calls `y8.sdk()`, then `init({ appId, autoLogin: true }, { gameId, preloadAdBreaks: 'on', sound: 'on', onReady })`,
   then `onAuth`, and `window.y8.emitReadyEvent()` covers an SDK that loaded first. Guests always play. No ad call
   before init.
-- Interstitials: `showAd({ type: 'start' })` on the player's first Play / 2 Players / Endless click, and
-  `showAd({ type: 'next' })` on Next / Retry / Map / Menu / Rematch of a result screen. Never automatic, never during
-  a duel, and at most one every 180 s (`src/platform/adpacer.ts`): none in the first 180 s after the game starts, and
-  none until 180 s after the last ad (any type) started. A skipped break, or one that shows no ad, continues at once.
+- Interstitials: `showAd({ type: 'start' })` on a Play / 2 Players / Endless click, and `showAd({ type: 'next' })` on
+  Next / Retry / Map / Menu / Rematch of a result screen. Never automatic, never during a duel. The first one on the
+  player's first Start click once the SDK is ready, then at most one every 180 s (`src/platform/adpacer.ts`): none
+  until 180 s after the last ad (any type) started. A skipped break, or one that shows no ad, continues at once.
 - The game pauses and mutes in `beforeAd`, and resumes and restores the player's sound / music settings in `afterAd`.
   `adBreakDone` settles each request; `.catch()` and a timeout also settle it, exactly once, so the game never gets
   stuck.

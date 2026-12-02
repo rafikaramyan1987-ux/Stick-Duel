@@ -114,50 +114,72 @@ test('y8.min.js from the CDN (async, once), initialized with the App ID + Game I
 /** the game's 180 s window between interstitials (src/platform/adpacer.ts) */
 const PASS_WINDOW = '03:01';
 
-test("first 180 s: no 'start' on Play and no 'next' after a level; after 180 s one 'next' (paused + muted), then none for 180 s", async ({ page }) => {
-  const b = await boot(page);
-  await expect.poll(() => calls(page)).toHaveLength(1);
-  await page.locator('#play').click();
-  await expect(page.locator('.node[data-level="1"]')).toBeVisible();
-  await playLevel(page);
-  // Retry inside the first 180 s: no interstitial
-  await page.locator('#retry').click();
-  await expect(page.locator('#fight')).toBeVisible();
-  expect((await calls(page)).slice(1)).toEqual([]);
+/** a duel already on screen (intro → Fight): the game's own helper finishes it in the player's favour */
+async function winDuel(page: Page) {
   await page.locator('#fight').click();
   await page.waitForFunction(`${app}.duel?.humanAiming`);
   await page.evaluate(`(() => { const a = ${app}; a.duel.fighters[1].hp = 1; a.autoFire(false); })()`);
   await expect(page.locator('.card.result.won')).toBeVisible({ timeout: 30_000 });
-  // 180 s after game start: Next shows one 'next' break, the game paused during it
+}
+
+test("Start → interstitial at once; Retry / Next / Map clicks only ≥ 180 s after the last ad; paused + muted during each", async ({ page }) => {
+  const b = await boot(page);
+  await expect.poll(() => calls(page)).toEqual([`init:${APP_ID}:true:${GAME_ID}:on:on`]);
+  const ads = async () => (await calls(page)).slice(1);
+  // first Start click (SDK ready): the 'start' interstitial, the game paused + muted during it
+  await page.locator('#play').click();
+  await expect(page.locator('.node[data-level="1"]')).toBeVisible();
+  expect(await ads()).toEqual(['start']);
+  expect(await page.evaluate(() => window.__y8!.pausedDuringAd)).toEqual([true]);
+  expect(await page.evaluate(`${app}.adPlaying`)).toBe(false);
+  // a level, then Retry less than 180 s later: no ad (and none during the duel)
+  await playLevel(page);
+  expect(await ads()).toEqual(['start']);
+  await page.locator('#retry').click();
+  await expect(page.locator('#fight')).toBeVisible();
+  expect(await ads()).toEqual(['start']);
+  await winDuel(page);
+  // 3 min later: Next brings one 'next' interstitial
   await page.clock.fastForward(PASS_WINDOW);
   await page.locator('#next').click();
   await expect(page.locator('#fight')).toBeVisible();
-  expect((await calls(page)).slice(1)).toEqual(['next']);
-  expect(await page.evaluate(() => window.__y8!.pausedDuringAd)).toEqual([true]);
-  expect(await page.evaluate(`${app}.adPlaying`)).toBe(false);
-  // the next level ends right after: no ad (less than 180 s since the last one)
-  await page.locator('#fight').click();
-  await page.waitForFunction(`${app}.duel?.humanAiming`);
-  expect((await calls(page)).slice(1)).toEqual(['next']); // nothing during the duel
-  await page.evaluate(`(() => { const a = ${app}; a.duel.fighters[1].hp = 1; a.autoFire(false); })()`);
-  await expect(page.locator('.card.result.won')).toBeVisible({ timeout: 30_000 });
+  expect(await ads()).toEqual(['start', 'next']);
+  // the next level ends right away: Map (back) shows nothing
+  await winDuel(page);
   await page.locator('#to-map').click();
   await expect(page.locator('.node[data-level="1"]')).toBeVisible();
-  expect((await calls(page)).slice(1)).toEqual(['next']);
+  expect(await ads()).toEqual(['start', 'next']);
+  // 3 min later again: Retry of a level → one more
+  await page.locator('.node[data-level="1"]').click();
+  await winDuel(page);
+  await page.clock.fastForward(PASS_WINDOW);
+  await page.locator('#retry').click();
+  await expect(page.locator('#fight')).toBeVisible();
+  expect(await ads()).toEqual(['start', 'next', 'next']);
+  expect(await page.evaluate(() => window.__y8!.pausedDuringAd)).toEqual([true, true, true]);
+  expect(await page.evaluate(`${app}.adPlaying`)).toBe(false);
   expect((await calls(page)).some((c) => c.startsWith('BEFORE-INIT'))).toBe(false);
-  expect(await page.evaluate(() => localStorage.getItem('stick-duel.save.v1'))).toContain('"1-1"');
   expect(b.errors).toEqual([]);
 });
 
-test("'start' on the first Play only once 180 s have passed since game start (paused + muted during it)", async ({ page }) => {
+test('a rewarded ad restarts the 180 s: no interstitial on the next click, one once 180 s have passed since it', async ({ page }) => {
   const b = await boot(page);
   await expect.poll(() => calls(page)).toHaveLength(1);
-  await page.clock.fastForward(PASS_WINDOW);
   await page.locator('#play').click();
-  await expect(page.locator('.node[data-level="1"]')).toBeVisible();
-  expect((await calls(page)).slice(1)).toEqual(['start']);
-  expect(await page.evaluate(() => window.__y8!.pausedDuringAd)).toEqual([true]);
-  expect(await page.evaluate(`${app}.adPlaying`)).toBe(false);
+  await page.locator('.node[data-level="1"]').click();
+  await page.clock.fastForward('02:50');
+  await page.locator('#try-weapon').click(); // rewarded, 170 s after the start ad
+  await expect(page.locator('#try-weapon')).toHaveCount(0);
+  await winDuel(page);
+  await page.clock.fastForward('00:20'); // 190 s after the start ad, 20 s after the rewarded one
+  await page.locator('#retry').click();
+  await expect(page.locator('#fight')).toBeVisible();
+  expect((await calls(page)).slice(1)).toEqual(['start', 'reward']);
+  await winDuel(page);
+  await page.clock.fastForward('02:45'); // 185 s after the rewarded ad
+  await page.locator('#next').click();
+  await expect(page.locator('#fight')).toBeVisible();
+  expect((await calls(page)).slice(1)).toEqual(['start', 'reward', 'next']);
   expect(b.errors).toEqual([]);
 });
 

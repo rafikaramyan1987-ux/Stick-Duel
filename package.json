@@ -1,7 +1,7 @@
 {
   "name": "stick-duel",
   "private": true,
-  "version": "1.0.1",
+  "version": "1.0.2",
   "type": "module",
   "description": "Stick Duel — a juicy turn-based 2D physics duel with stick-figure ragdolls, six worlds and six bosses.",
   "license": "UNLICENSED",
